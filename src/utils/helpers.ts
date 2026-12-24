@@ -636,32 +636,6 @@ export function derivePeriodFromDate(dateStr: string, fallback = getTodayIsoDate
   return normalizePeriodKey(fallback);
 }
 
-/**
- * Progressive 7-bracket Personal Income Tax (Biểu thuế TNCN luỹ tiến từng phần 7 bậc Việt Nam)
- */
-export function calculateProgressivePIT(taxableIncome: number): number {
-  if (taxableIncome <= 0) return 0;
-  if (taxableIncome <= 5_000_000) {
-    return Math.round(taxableIncome * 0.05);
-  }
-  if (taxableIncome <= 10_000_000) {
-    return Math.round(taxableIncome * 0.1 - 250_000);
-  }
-  if (taxableIncome <= 18_000_000) {
-    return Math.round(taxableIncome * 0.15 - 750_000);
-  }
-  if (taxableIncome <= 32_000_000) {
-    return Math.round(taxableIncome * 0.2 - 1_650_000);
-  }
-  if (taxableIncome <= 52_000_000) {
-    return Math.round(taxableIncome * 0.25 - 3_250_000);
-  }
-  if (taxableIncome <= 80_000_000) {
-    return Math.round(taxableIncome * 0.3 - 5_850_000);
-  }
-  return Math.round(taxableIncome * 0.35 - 9_850_000);
-}
-
 export function parseTimeToMinutes(timeStr?: string): number | null {
   if (!timeStr || !/^\d{1,2}:\d{2}$/.test(timeStr.trim())) return null;
   const [hh, mm] = timeStr.trim().split(':').map(Number);
@@ -1032,7 +1006,7 @@ export function exportPayslipToPDF(
     <tr><td>Khấu trừ đi muộn (${row.lateCount} lần · ${row.lateMinutes} phút)</td><td class="neg">-${formatVND(row.latePenaltyAmount)}</td></tr>
     <tr><td>Khấu trừ khác &amp; Tạm ứng lương (EWA)</td><td class="neg">-${formatVND(row.otherDeduction)}</td></tr>
     <tr><td>Bảo hiểm bắt buộc (BHXH/BHYT/BHTN)</td><td class="neg">-${formatVND(row.insuranceAmount)}</td></tr>
-    <tr><td>Thuế TNCN lũy tiến 7 bậc</td><td class="neg">-${formatVND(row.taxAmount)}</td></tr>
+    <tr><td>Thuế TNCN lũy tiến 5 bậc</td><td class="neg">-${formatVND(row.taxAmount)}</td></tr>
   </table>
   <div class="total">
     <span>THỰC LĨNH CHUYỂN KHOẢN</span>

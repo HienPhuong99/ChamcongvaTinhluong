@@ -17,6 +17,7 @@ import {
   getCurrentMonthPeriod,
   matchesSearch,
 } from '../utils/helpers';
+import { belongsToPeriod } from '../utils/payroll';
 
 function shiftPeriodMonth(period: string, delta: number): string {
   const [yStr, mStr] = period.split('-');
@@ -61,7 +62,6 @@ export const TimesheetView: React.FC = () => {
 
   const rows = useMemo(() => {
     return scopedEmployees
-      .filter((e) => e.status !== 'Đã nghỉ')
       .map((emp) => {
         const existingTs = timesheets.find(
           (t) => t.employeeId === emp.id && t.period === period
@@ -70,6 +70,7 @@ export const TimesheetView: React.FC = () => {
         return { emp, ts };
       })
       .filter(({ emp, ts }) => {
+        if (!belongsToPeriod(emp, ts)) return false;
         if (deptFilter !== 'ALL' && emp.department !== deptFilter) return false;
         if (confirmFilter === 'CONFIRMED' && !ts.confirmed) return false;
         if (confirmFilter === 'PENDING' && ts.confirmed) return false;

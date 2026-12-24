@@ -139,7 +139,7 @@ Chuyển tuần tự qua 5 bước khép kín chỉ trên một màn hình:
 - **Bước 4 — Tính bảng lương tự động & Tính hoa hồng bán máy iPhone theo IMEI**:
   - Bấm nút **📱 Tính hoa hồng iPhone / IMEI**: Nhập số máy iPhone bán ra (`150.000đ/máy`), gói bảo hành **AppleCare+** (`200.000đ/gói`) và hồ sơ trả góp duyệt thành công (`80.000đ/hồ sơ`) → tự động cộng vào thưởng doanh số tháng của nhân viên.
   - Tự động tính: `Lương theo ngày công + Phụ cấp + Lương OT (150%) + Thưởng doanh số iPhone`.
-  - Tự động khấu trừ: **BHXH/BHYT/BHTN (`10.5%`)**, **Thuế TNCN lũy tiến** (sau giảm trừ bản thân 11 triệu & người phụ thuộc 4.4 triệu/người), **Tạm ứng lương nhanh (EWA)** và **Phạt đi muộn theo bậc cấu hình**.
+  - Tự động khấu trừ: **BHXH/BHYT/BHTN (`10.5%`)**, **Thuế TNCN lũy tiến 5 bậc** (sau giảm trừ bản thân 15,5 triệu & người phụ thuộc 6,2 triệu/người; tiền làm thêm trong 40 giờ/tháng được miễn thuế), **Tạm ứng lương nhanh (EWA)** và **Phạt đi muộn theo bậc cấu hình** (xét từng lần muộn, bỏ qua số lần được miễn đầu tháng).
 - **Bước 5 — Chốt, Xuất Ủy nhiệm chi Vietcombank & Phát hành phiếu lương**:
   - Bấm **🏦 Xuất ủy nhiệm chi Vietcombank (`.xlsx`)**: Tải ngay file Excel chuẩn định dạng VCB Digibiz gồm *Số tài khoản nhận, Ngân hàng, Chủ tài khoản, Số tiền thực lĩnh, Nội dung chuyển lương* cho toàn bộ 50 nhân sự.
   - Bấm **Chốt bảng lương** và **Gửi phiếu lương qua Email / In PDF** cho toàn bộ nhân viên.

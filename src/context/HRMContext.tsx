@@ -38,11 +38,11 @@ import {
   SHIFT_TEMPLATES,
 } from '../data/seedData';
 import {
+  addDaysToIsoDate,
   backendFetch,
   buildAuthHeaders,
   calculateCheckInLateAndOt,
   calculateInclusiveDays,
-  calculateProgressivePIT,
   canAccessTab,
   canApproveRequests,
   canManageHR,
@@ -62,15 +62,17 @@ import {
   sanitizeTextInput,
   setLocalSessionToken,
 } from '../utils/helpers';
+import {
+  belongsToPeriod,
+  computePayrollRow,
+  computeTimesheetRow,
+  isDateInLeaveRange,
+} from '../utils/payroll';
+import { takeServerChanges, type SyncSeen } from '../utils/sync';
 
 export { normalizeToIsoDate };
 
-export function isDateInLeaveRange(isoDate: string, startStr: string, endStr: string): boolean {
-  const startIso = normalizeToIsoDate(startStr);
-  const endIso = normalizeToIsoDate(endStr || startStr);
-  if (!startIso) return false;
-  return isoDate >= startIso && isoDate <= (endIso || startIso);
-}
+export { isDateInLeaveRange };
 
 interface ToastMessage {
   id: string;
@@ -852,6 +854,8 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (res.ok) {
         syncedOk = true;
+        // Ghi nhận ngay bản vừa đẩy, để lần tải định kỳ sau không trả nó về đè lên sửa đổi mới hơn
+        await pullStateFromBackend(true);
       }
     } catch {
       // Fallback to Google Sheets if configured
@@ -914,6 +918,8 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast,
   ]);
 
+  const syncSeenRef = useRef<SyncSeen>(loadPersisted('syncSeen', {}));
+
   // Pull state from backend REST API (/api/state) to synchronize across devices (Issues C1, C2, N1, N2)
   const pullStateFromBackend = useCallback(
     async (silent = false): Promise<boolean> => {
@@ -930,8 +936,13 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         if (res.ok) {
           const data = await res.json();
-          const remote = data && typeof data === 'object' && data.state ? data.state : data;
-          if (remote && typeof remote === 'object') {
+          const snapshot = data && typeof data === 'object' && data.state ? data.state : data;
+          if (snapshot && typeof snapshot === 'object') {
+            // Chỉ áp dụng phần server đã đổi, để lần tải định kỳ không đè mất thay đổi chưa đồng bộ
+            // Người dùng tự bấm tải thì lấy lại đủ bản của server
+            if (!silent) syncSeenRef.current = {};
+            const remote = takeServerChanges(snapshot, syncSeenRef.current) as Record<string, any>;
+            savePersisted('syncSeen', syncSeenRef.current);
             isApplyingRemoteUpdate.current = true;
             // Issue N1: Merge employees by id, NEVER replace the whole array
             if (Array.isArray(remote.employees) && remote.employees.length > 0) {
@@ -1050,7 +1061,11 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
             }
             if (Array.isArray(remote.auditLogs) && remote.auditLogs.length > 0) {
-              setAuditLogs(remote.auditLogs);
+              const incoming = remote.auditLogs as AuditLogEntry[];
+              setAuditLogs((prev) => {
+                const known = new Set(prev.map((l) => l.id));
+                return [...incoming.filter((l) => !known.has(l.id)), ...prev].slice(0, 500);
+              });
             }
             if (Array.isArray(remote.announcements) && remote.announcements.length > 0) {
               setAnnouncements((prev) => {
@@ -1955,6 +1970,7 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const target = requests.find((r) => r.id === requestId);
+    let advancePeriod = '';
     if (!target) return;
 
     if (target.status !== 'Đang chờ') {
@@ -2123,7 +2139,12 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } else if (target.type === 'Ứng lương nhanh') {
         const advanceAmt = Math.max(0, target.advanceAmount || 3000000);
-        const targetPeriod = derivePeriodFromDate(target.startDate, '2026-10');
+        // Kỳ lương đã khoá thì không trừ được nữa: dời khoản ứng sang kỳ mở gần nhất
+        let targetPeriod = derivePeriodFromDate(target.startDate);
+        while (payrollPeriods.some((p) => p.period === targetPeriod && p.locked)) {
+          targetPeriod = addDaysToIsoDate(`${targetPeriod}-28`, 7).slice(0, 7);
+        }
+        advancePeriod = targetPeriod;
         const deductionItem: BonusDeductionItem = {
           id: `BD-ADV-${requestId}`,
           employeeId: target.employeeId,
@@ -2148,7 +2169,7 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(
       `${status === 'Đã duyệt' ? 'Đã phê duyệt' : 'Đã từ chối'} đơn ${target.type}`,
       status === 'Đã duyệt' && target.type === 'Ứng lương nhanh'
-        ? `Nhân viên: ${emp?.name} · Đã tự động ghi nhận khoản khấu trừ tạm ứng vào kỳ lương ${derivePeriodFromDate(target.startDate, '2026-10')}.`
+        ? `Nhân viên: ${emp?.name} · Đã tự động ghi nhận khoản khấu trừ tạm ứng vào kỳ lương ${advancePeriod}.`
         : status === 'Đã duyệt' && target.type === 'Đổi ca trực'
         ? `Nhân viên: ${emp?.name} · Đã tự động cập nhật ca trực mới trên Bảng phân ca.`
         : `Nhân viên: ${emp?.name || target.employeeId}`
@@ -2563,120 +2584,57 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       existingRow?: MonthlyTimesheetRow,
       confirmedOverride?: boolean
     ): MonthlyTimesheetRow => {
-      const standardDays = settings.standardWorkDays || 22;
-      const periodAtt = attendanceRecords.filter(
-        (r) => r.employeeId === employeeId && r.date.startsWith(period)
-      );
-      const checkedInRecords = periodAtt.filter((r) => Boolean(r.checkIn));
-      const liveLateRecords = checkedInRecords.filter((r) => r.lateMinutes > 0);
-      const liveLateMins = liveLateRecords.reduce((s, r) => s + r.lateMinutes, 0);
-      const liveOtFromAtt = checkedInRecords.reduce((s, r) => s + (r.otHours || 0), 0);
-
-      const approvedLeaves = requests.filter(
-        (r) =>
-          r.employeeId === employeeId &&
-          r.status === 'Đã duyệt' &&
-          (r.type === 'Nghỉ phép năm' || r.type === 'Nghỉ ốm') &&
-          derivePeriodFromDate(r.startDate, period) === period
-      );
-      const approvedLeaveDays = approvedLeaves.reduce(
-        (s, r) => s + (r.days || calculateInclusiveDays(r.startDate, r.endDate)),
-        0
-      );
-
-      const approvedOtReqs = requests.filter(
-        (r) =>
-          r.employeeId === employeeId &&
-          r.status === 'Đã duyệt' &&
-          r.type === 'Đăng ký tăng ca' &&
-          derivePeriodFromDate(r.startDate, period) === period
-      );
-      const approvedOtHours = approvedOtReqs.reduce((s, r) => s + (r.otHours || 0), 0);
-
-      // Issue E4 & N5: Calculate absentDays strictly from shifts that have already ended:
-      // - Days strictly before today (a.date < todayIso), OR
-      // - Today (a.date === todayIso) ONLY if the scheduled shift's endTime has already passed.
-      // Only subtract approved leave days that fall on those past scheduled shift dates.
-      const todayIso = getTodayIsoDate();
       const now = new Date();
-      const nowMins = now.getHours() * 60 + now.getMinutes();
-
-      const isShiftEnded = (dateIso: string, shiftCode?: ShiftCode | null): boolean => {
-        if (dateIso < todayIso) return true;
-        if (dateIso > todayIso) return false;
-        // dateIso === todayIso
-        if (!shiftCode || shiftCode === 'dem') {
-          // Overnight shift ('dem' 22:00 -> 06:00 tomorrow) does not end until tomorrow morning
-          return false;
-        }
-        const tpl = shiftTemplates.find((s) => s.code === shiftCode);
-        if (!tpl?.endTime) return false;
-        const [eh, em] = tpl.endTime.split(':').map(Number);
-        const endMins = (eh || 0) * 60 + (em || 0);
-        return nowMins > endMins;
-      };
-
-      const periodScheduledShifts = shiftAssignments.filter(
-        (a) => a.employeeId === employeeId && a.date.startsWith(period) && Boolean(a.shiftCode)
-      );
-      const pastScheduledShifts = periodScheduledShifts.filter((a) =>
-        isShiftEnded(a.date, a.shiftCode)
-      );
-      const checkedInDatesSet = new Set(checkedInRecords.map((r) => r.date));
-      const checkedInOnPastScheduledCount = pastScheduledShifts.filter((a) =>
-        checkedInDatesSet.has(a.date)
-      ).length;
-      const pastApprovedLeaveOnScheduledCount = pastScheduledShifts.filter(
-        (a) =>
-          !checkedInDatesSet.has(a.date) &&
-          (approvedLeaves.some((req) => isDateInLeaveRange(a.date, req.startDate, req.endDate)) ||
-            periodAtt.some((r) => r.date === a.date && r.status === 'Nghỉ phép'))
-      ).length;
-      const explicitAbsentCount = periodAtt.filter(
-        (r) => !r.checkIn && r.status === 'Vắng' && isShiftEnded(r.date, r.shiftCode)
-      ).length;
-      const computedAbsentDays = Math.max(
-        explicitAbsentCount,
-        Math.max(
-          0,
-          pastScheduledShifts.length -
-            checkedInOnPastScheduledCount -
-            pastApprovedLeaveOnScheduledCount
-        )
-      );
-
-      // If there are daily attendance records or scheduled shifts in this period (or no historical snapshot exists),
-      // compute strictly from real attendanceRecords, shiftAssignments, and approved requests.
-      if (periodAtt.length > 0 || periodScheduledShifts.length > 0 || !existingRow) {
-        const actualDays = checkedInRecords.reduce((sum, r) => {
-          const tpl = shiftTemplates.find((s) => s.code === r.shiftCode);
-          return sum + (tpl ? tpl.workDays : 1);
-        }, 0);
-        return {
-          employeeId,
-          period,
-          standardDays,
-          actualDays,
-          paidLeaveDays: approvedLeaveDays,
-          absentDays: computedAbsentDays,
-          lateCount: liveLateRecords.length,
-          lateMinutes: liveLateMins,
-          otHours: Math.max(liveOtFromAtt, approvedOtHours),
-          confirmed: confirmedOverride ?? existingRow?.confirmed ?? false,
-        };
-      }
-
-      // Historical closed periods (e.g. 2026-08, 2026-09) that only have monthly summary rows
-      return {
-        ...existingRow,
-        standardDays,
-        paidLeaveDays: Math.max(existingRow.paidLeaveDays, approvedLeaveDays),
-        otHours: Math.max(existingRow.otHours, approvedOtHours),
-        confirmed: confirmedOverride ?? existingRow.confirmed,
-      };
+      return computeTimesheetRow({
+        employeeId,
+        period,
+        attendanceRecords,
+        requests,
+        shiftAssignments,
+        shiftTemplates,
+        standardWorkDays: settings.standardWorkDays,
+        existingRow,
+        confirmedOverride,
+        todayIso: getTodayIsoDate(now),
+        nowMins: now.getHours() * 60 + now.getMinutes(),
+      });
     },
     [attendanceRecords, requests, settings.standardWorkDays, shiftAssignments, shiftTemplates]
   );
+
+  /** Cập nhật một kỳ; kỳ chưa có trong danh sách thì tạo mới. */
+  const patchPayrollPeriod = (period: string, patch: Partial<PayrollPeriodState>) => {
+    const fresh: PayrollPeriodState = {
+      period,
+      step1TimesheetAggregated: false,
+      step2TimesheetLocked: false,
+      step3SalariesDeclared: !employees.some((e) => e.status !== 'Đã nghỉ' && e.baseSalary <= 0),
+      step4PayrollCalculated: false,
+      step5PayslipsPublished: false,
+      locked: false,
+    };
+    setPayrollPeriods((prev) =>
+      prev.some((p) => p.period === period)
+        ? prev.map((p) => (p.period === period ? { ...p, ...patch } : p))
+        : [...prev, { ...fresh, ...patch }]
+    );
+  };
+
+  /** Bảng công mới nhất của cả kỳ, gồm cả người đã nghỉ việc nhưng còn công trong kỳ. */
+  const buildPeriodTimesheets = (period: string, confirmedOverride?: boolean) => {
+    const existing = new Map(
+      timesheets.filter((r) => r.period === period).map((r) => [r.employeeId, r])
+    );
+    return employees
+      .map((emp) => ({
+        emp,
+        ts: computeEmployeeTimesheetRow(emp.id, period, existing.get(emp.id), confirmedOverride),
+      }))
+      .filter(({ emp, ts }) => belongsToPeriod(emp, ts));
+  };
+
+  const replacePeriodTimesheets = (period: string, rows: MonthlyTimesheetRow[]) =>
+    setTimesheets((prev) => [...prev.filter((r) => r.period !== period), ...rows]);
 
   const aggregateTimesheet = (period: string) => {
     const periodState = payrollPeriods.find((p) => p.period === period);
@@ -2689,40 +2647,8 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    setTimesheets((prev) => {
-      const updatedRows: MonthlyTimesheetRow[] = [];
-      const existingMap = new Map(
-        prev.filter((r) => r.period === period).map((r) => [r.employeeId, r])
-      );
-
-      employees.forEach((emp) => {
-        if (emp.status === 'Đã nghỉ') return;
-        const currentRow = existingMap.get(emp.id);
-        updatedRows.push(computeEmployeeTimesheetRow(emp.id, period, currentRow));
-      });
-
-      const otherPeriods = prev.filter((r) => r.period !== period);
-      return [...otherPeriods, ...updatedRows];
-    });
-
-    setPayrollPeriods((prev) => {
-      const exists = prev.some((p) => p.period === period);
-      if (exists) {
-        return prev.map((p) => (p.period === period ? { ...p, step1TimesheetAggregated: true } : p));
-      }
-      return [
-        ...prev,
-        {
-          period,
-          step1TimesheetAggregated: true,
-          step2TimesheetLocked: false,
-          step3SalariesDeclared: !employees.some((e) => e.status !== 'Đã nghỉ' && e.baseSalary <= 0),
-          step4PayrollCalculated: false,
-          step5PayslipsPublished: false,
-          locked: false,
-        },
-      ];
-    });
+    replacePeriodTimesheets(period, buildPeriodTimesheets(period).map((r) => r.ts));
+    patchPayrollPeriod(period, { step1TimesheetAggregated: true });
 
     addAuditLog('Tổng hợp công', 'Bảng công', `Kỳ ${period}`);
     showToast(
@@ -2773,16 +2699,13 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Không có quyền chốt kỳ công!', undefined, 'warning');
       return;
     }
-    setTimesheets((prev) =>
-      prev.map((row) => (row.period === period ? { ...row, confirmed: true } : row))
+    // Chụp lại số công ngay lúc chốt; từ đây chấm công hay đơn từ có đổi cũng không làm lệch kỳ này
+    const lockedAt = new Date().toISOString();
+    replacePeriodTimesheets(
+      period,
+      buildPeriodTimesheets(period, true).map((r) => ({ ...r.ts, confirmed: true, lockedAt }))
     );
-    setPayrollPeriods((prev) =>
-      prev.map((p) =>
-        p.period === period
-          ? { ...p, step1TimesheetAggregated: true, step2TimesheetLocked: true }
-          : p
-      )
-    );
+    patchPayrollPeriod(period, { step1TimesheetAggregated: true, step2TimesheetLocked: true });
     addAuditLog('Chốt kỳ công', 'Bảng công', `Chốt toàn bộ bảng công kỳ ${period}`);
     showToast(`Đã chốt kỳ công ${period}!`, 'Số liệu công đã được khoá để phục vụ tính lương.');
   };
@@ -2801,9 +2724,10 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return;
     }
-    setPayrollPeriods((prev) =>
-      prev.map((p) => (p.period === period ? { ...p, step2TimesheetLocked: false } : p))
+    setTimesheets((prev) =>
+      prev.map((r) => (r.period === period && r.lockedAt ? { ...r, lockedAt: null } : r))
     );
+    patchPayrollPeriod(period, { step2TimesheetLocked: false });
     addAuditLog('Mở khoá kỳ công', 'Bảng công', `Kỳ ${period}`);
     showToast(`Đã mở khoá kỳ công ${period}`, 'Bạn có thể điều chỉnh xác nhận và tổng hợp lại công.');
   };
@@ -2855,152 +2779,14 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const computePayrollRows = useCallback(
     (period: string): PayrollRow[] => {
-      const activeEmps = scopedEmployees.filter((e) => e.status !== 'Đã nghỉ');
-      const periodState = payrollPeriods.find((p) => p.period === period);
-      const normalizedPeriod = normalizePeriodKey(period);
-
-      return activeEmps.map((emp) => {
-        const existingTs = timesheets.find((t) => t.employeeId === emp.id && t.period === period);
-        const ts = computeEmployeeTimesheetRow(emp.id, period, existingTs);
-
-        const hasDeclaredSalary = emp.baseSalary > 0;
-        const baseSalary = hasDeclaredSalary ? emp.baseSalary : 0;
-        const allowance = hasDeclaredSalary ? Math.max(0, emp.allowance || 0) : 0;
-        const standardDays = Math.max(1, ts.standardDays || settings.standardWorkDays || 22);
-        const dailySalary = baseSalary / standardDays;
-        const hourlySalary = dailySalary / 8;
-
-        // Evaluate tiered late penalties
-        let latePenaltyAmount = 0;
-        let lateDeductedDays = 0;
-        const effectiveLateCount = Math.max(0, ts.lateCount - settings.graceLateCountPerMonth);
-
-        if (
-          hasDeclaredSalary &&
-          settings.autoProcessLate &&
-          effectiveLateCount > 0 &&
-          ts.lateMinutes > 0
-        ) {
-          const avgMins = Math.max(1, Math.round(ts.lateMinutes / Math.max(1, ts.lateCount)));
-          const matchedTier =
-            settings.lateTiers.find(
-              (tier) =>
-                avgMins >= tier.fromMinutes &&
-                (tier.toMinutes === null || avgMins <= tier.toMinutes)
-            ) || settings.lateTiers[settings.lateTiers.length - 1];
-
-          if (matchedTier) {
-            if (matchedTier.action === 'Trừ tiền') {
-              latePenaltyAmount = matchedTier.value * effectiveLateCount;
-            } else if (matchedTier.action === 'Trừ công') {
-              lateDeductedDays = matchedTier.value * effectiveLateCount;
-              latePenaltyAmount = Math.round(dailySalary * lateDeductedDays);
-            }
-          }
-        }
-
-        // Split OT hours into Weekend OT vs Weekday OT
-        const weekendAttOt = attendanceRecords
-          .filter((r) => {
-            if (r.employeeId !== emp.id || !r.date.startsWith(period) || !r.otHours) return false;
-            const d = new Date(`${r.date}T00:00:00`);
-            const dow = d.getDay();
-            return dow === 0 || dow === 6;
-          })
-          .reduce((s, r) => s + r.otHours, 0);
-
-        const weekendReqOt = requests
-          .filter((r) => {
-            if (
-              r.employeeId !== emp.id ||
-              r.status !== 'Đã duyệt' ||
-              r.type !== 'Đăng ký tăng ca' ||
-              derivePeriodFromDate(r.startDate, period) !== period ||
-              !r.otHours
-            ) {
-              return false;
-            }
-            const iso = normalizeToIsoDate(r.startDate);
-            if (!iso) return false;
-            const dow = new Date(`${iso}T00:00:00`).getDay();
-            return dow === 0 || dow === 6;
-          })
-          .reduce((s, r) => s + (r.otHours || 0), 0);
-
-        const weekendOtHours = Math.min(ts.otHours, Math.max(weekendAttOt, weekendReqOt));
-        const weekdayOtHours = Math.max(0, ts.otHours - weekendOtHours);
-
-        const payableDays = Math.min(standardDays, Math.max(0, ts.actualDays + ts.paidLeaveDays));
-        const proRatedSalary = hasDeclaredSalary ? Math.round(dailySalary * payableDays) : 0;
-        const otAmount = hasDeclaredSalary
-          ? Math.round(
-              hourlySalary *
-                (weekdayOtHours * settings.otMultiplierWeekday +
-                  weekendOtHours * settings.otMultiplierWeekend)
-            )
-          : 0;
-
-        const empBonuses = bonusDeductions
-          .filter(
-            (b) =>
-              b.employeeId === emp.id &&
-              normalizePeriodKey(b.period) === normalizedPeriod &&
-              b.type === 'Thưởng'
-          )
-          .reduce((sum, b) => sum + b.amount, 0);
-
-        const empDeductions = bonusDeductions
-          .filter(
-            (b) =>
-              b.employeeId === emp.id &&
-              normalizePeriodKey(b.period) === normalizedPeriod &&
-              b.type === 'Khấu trừ'
-          )
-          .reduce((sum, b) => sum + b.amount, 0);
-
-        const grossIncome = proRatedSalary + allowance + otAmount + empBonuses;
-        const maxInsSalary = settings.maxInsuranceSalary || 46800000;
-        const insurableSalary = Math.min(baseSalary, maxInsSalary);
-        const insuranceAmount = hasDeclaredSalary
-          ? Math.round((insurableSalary * settings.insuranceRateEmployee) / 100)
-          : 0;
-
-        // Personal Income Tax (Thuế TNCN lũy tiến 7 bậc)
-        const familyDeduction =
-          settings.personalTaxDeduction + (emp.dependents || 0) * settings.dependentTaxDeduction;
-        const taxableIncome = Math.max(0, grossIncome - insuranceAmount - familyDeduction);
-        const taxAmount = hasDeclaredSalary ? calculateProgressivePIT(taxableIncome) : 0;
-
-        const netSalary = hasDeclaredSalary
-          ? Math.max(
-              0,
-              grossIncome - insuranceAmount - taxAmount - latePenaltyAmount - empDeductions
-            )
-          : 0;
-
-        return {
-          employeeId: emp.id,
-          period,
-          baseSalary: emp.baseSalary,
-          allowance,
-          standardDays,
-          actualDays: ts.actualDays,
-          paidLeaveDays: ts.paidLeaveDays,
-          otHours: ts.otHours,
-          otAmount,
-          proRatedSalary,
-          bonus: empBonuses,
-          lateCount: ts.lateCount,
-          lateMinutes: ts.lateMinutes,
-          latePenaltyAmount,
-          lateDeductedDays,
-          otherDeduction: empDeductions,
-          insuranceAmount,
-          taxAmount,
-          netSalary,
-          payslipPublished: Boolean(periodState?.step5PayslipsPublished),
-          emailSent: Boolean(periodState?.step5PayslipsPublished && settings.autoSendPayslipEmail),
-        };
+      const published = Boolean(
+        payrollPeriods.find((p) => p.period === period)?.step5PayslipsPublished
+      );
+      return scopedEmployees.flatMap((emp) => {
+        const existing = timesheets.find((t) => t.employeeId === emp.id && t.period === period);
+        const ts = computeEmployeeTimesheetRow(emp.id, period, existing);
+        if (!belongsToPeriod(emp, ts)) return [];
+        return [computePayrollRow({ emp, ts, settings, bonusDeductions, published })];
       });
     },
     [
@@ -3009,8 +2795,6 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       timesheets,
       settings,
       bonusDeductions,
-      attendanceRecords,
-      requests,
       computeEmployeeTimesheetRow,
     ]
   );
@@ -3035,32 +2819,15 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    setPayrollPeriods((prev) => {
-      const exists = prev.some((p) => p.period === period);
-      if (exists) {
-        return prev.map((p) =>
-          p.period === period
-            ? { ...p, step3SalariesDeclared: true, step4PayrollCalculated: true }
-            : p
-        );
-      }
-      return [
-        ...prev,
-        {
-          period,
-          step1TimesheetAggregated: true,
-          step2TimesheetLocked: false,
-          step3SalariesDeclared: true,
-          step4PayrollCalculated: true,
-          step5PayslipsPublished: false,
-          locked: false,
-        },
-      ];
+    patchPayrollPeriod(period, {
+      step1TimesheetAggregated: true,
+      step3SalariesDeclared: true,
+      step4PayrollCalculated: true,
     });
     addAuditLog('Tính lương', 'Bảng lương', `${period}`);
     showToast(
       `Đã tính xong bảng lương kỳ ${period}!`,
-      'Đã tự động tính BHXH (10.5%), Thuế TNCN 7 bậc, Tăng ca (ngày thường/cuối tuần) và Khấu trừ đi muộn.'
+      'Đã tự động tính BHXH (10.5%), Thuế TNCN 5 bậc, Tăng ca (ngày thường/cuối tuần) và Khấu trừ đi muộn.'
     );
   };
 
@@ -3084,19 +2851,12 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    const activeCount = employees.filter((e) => e.status !== 'Đã nghỉ').length;
-    setPayrollPeriods((prev) =>
-      prev.map((p) =>
-        p.period === period
-          ? {
-              ...p,
-              step3SalariesDeclared: true,
-              step4PayrollCalculated: true,
-              step5PayslipsPublished: true,
-            }
-          : p
-      )
-    );
+    const activeCount = computePayrollRows(period).length;
+    patchPayrollPeriod(period, {
+      step3SalariesDeclared: true,
+      step4PayrollCalculated: true,
+      step5PayslipsPublished: true,
+    });
     addAuditLog('Phát hành phiếu lương', 'Bảng lương', `Kỳ ${period} (${activeCount} phiếu)`);
     showToast(
       `Đã chốt & phát hành ${activeCount} phiếu lương kỳ ${period}!`,
@@ -3113,9 +2873,22 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const target = payrollPeriods.find((p) => p.period === period);
     const nextLocked = !target?.locked;
-    setPayrollPeriods((prev) =>
-      prev.map((p) => (p.period === period ? { ...p, locked: nextLocked } : p))
-    );
+    if (nextLocked) {
+      // Chụp lại bảng lương ngay lúc khoá, để tăng lương hay đổi cài đặt về sau không sửa ngược kỳ này
+      const published = Boolean(target?.step5PayslipsPublished);
+      replacePeriodTimesheets(
+        period,
+        buildPeriodTimesheets(period).map(({ emp, ts }) => ({
+          ...ts,
+          payroll: computePayrollRow({ emp, ts, settings, bonusDeductions, published }),
+        }))
+      );
+    } else {
+      setTimesheets((prev) =>
+        prev.map((r) => (r.period === period && r.payroll ? { ...r, payroll: null } : r))
+      );
+    }
+    patchPayrollPeriod(period, { locked: nextLocked });
     addAuditLog(
       nextLocked ? 'Khoá bảng lương' : 'Mở khoá bảng lương',
       'Bảng lương',
@@ -3441,6 +3214,8 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setRequests(INITIAL_REQUESTS);
     setLeaveBalances(INITIAL_LEAVE_BALANCES);
     setTimesheets(INITIAL_TIMESHEETS);
+    syncSeenRef.current = {};
+    savePersisted('syncSeen', {});
     setPayrollPeriods(INITIAL_PAYROLL_PERIODS);
     setBonusDeductions(INITIAL_BONUS_DEDUCTIONS);
     setSettings(INITIAL_SETTINGS);

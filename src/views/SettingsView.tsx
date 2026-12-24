@@ -21,6 +21,7 @@ import {
   getLocalApiSecretToken,
   setLocalApiSecretToken,
 } from '../utils/helpers';
+import { DEFAULT_MAX_INSURANCE_SALARY, resolveMaxInsuranceSalary } from '../utils/payroll';
 
 type SettingsTabId =
   | 'methods'
@@ -903,11 +904,11 @@ export const SettingsView: React.FC = () => {
                 type="number"
                 step={1000000}
                 min={0}
-                value={draft.maxInsuranceSalary ?? 46800000}
+                value={resolveMaxInsuranceSalary(draft.maxInsuranceSalary)}
                 onChange={(e) =>
                   updateField(
                     'maxInsuranceSalary',
-                    Number(e.target.value) || 46800000
+                    Number(e.target.value) || DEFAULT_MAX_INSURANCE_SALARY
                   )
                 }
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
@@ -926,7 +927,7 @@ export const SettingsView: React.FC = () => {
                   }}
                   className="text-[10.5px] font-bold text-blue-600 hover:underline"
                 >
-                  Áp mức mới (15,5tr / 6,2tr)
+                  Áp mức hiện hành (15,5tr / 6,2tr)
                 </button>
               </div>
               <input
@@ -937,7 +938,7 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) =>
                   updateField(
                     'personalTaxDeduction',
-                    Number(e.target.value) || 11000000
+                    Number(e.target.value) || 15500000
                   )
                 }
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
@@ -948,16 +949,6 @@ export const SettingsView: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-600">
                   Giảm trừ mỗi người phụ thuộc (VNĐ/tháng)
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateField('personalTaxDeduction', 11000000);
-                    updateField('dependentTaxDeduction', 4400000);
-                  }}
-                  className="text-[10.5px] font-semibold text-slate-500 hover:underline"
-                >
-                  Về 11tr / 4,4tr
-                </button>
               </div>
               <input
                 type="number"
@@ -967,7 +958,7 @@ export const SettingsView: React.FC = () => {
                 onChange={(e) =>
                   updateField(
                     'dependentTaxDeduction',
-                    Number(e.target.value) || 4400000
+                    Number(e.target.value) || 6200000
                   )
                 }
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm"
