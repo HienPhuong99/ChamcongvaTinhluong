@@ -59,7 +59,10 @@ export function sanitizeTextInput(input: string, maxLength = 500): string {
 export function sanitizeSpreadsheetValue(val: string | number | unknown): string | number {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
   const str = String(val ?? '');
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^-?\d+(?:\.\d+)?$/.test(str.trim())) {
+    return str;
+  }
+  if (/^[\t\r\n]/.test(str) || /^\s*[=+\-@]/.test(str)) {
     return `'${str}`;
   }
   return str;

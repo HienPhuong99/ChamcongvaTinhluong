@@ -68,7 +68,7 @@ import {
   computeTimesheetRow,
   isDateInLeaveRange,
 } from '../utils/payroll';
-import { takeServerChanges, type SyncSeen } from '../utils/sync';
+import { createSerialRunner, takeServerChanges, type SyncSeen } from '../utils/sync';
 
 export { normalizeToIsoDate };
 
@@ -125,7 +125,7 @@ export interface HRMContextType {
   offlineQueueCount: number;
   flushOfflineAttendanceQueue: () => Promise<number>;
   syncNowWithBackend: () => Promise<boolean>;
-  pullStateFromBackend: (silent?: boolean) => Promise<boolean>;
+  pullStateFromBackend: (silent?: boolean, options?: { skipIfBusy?: boolean }) => Promise<boolean>;
   // Modals & Responsive Drawer
   isMobileMenuOpen: boolean;
   setIsMobileMenuOpen: (open: boolean) => void;
@@ -919,17 +919,20 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ]);
 
   const syncSeenRef = useRef<SyncSeen>(loadPersisted('syncSeen', {}));
+  const pullRunnerRef = useRef(createSerialRunner());
 
   // Pull state from backend REST API (/api/state) to synchronize across devices (Issues C1, C2, N1, N2)
   const pullStateFromBackend = useCallback(
-    async (silent = false): Promise<boolean> => {
+    async (silent = false, options?: { skipIfBusy?: boolean }): Promise<boolean> => {
       const hasAuth = Boolean(getLocalSessionToken() || getLocalApiSecretToken());
       if (silent && !hasAuth) {
         return false;
       }
-      if (!silent) setIsSyncingBackend(true);
-      let pulledOk = false;
-      try {
+      const res = await pullRunnerRef.current.run(
+        async () => {
+          if (!silent) setIsSyncingBackend(true);
+          let pulledOk = false;
+          try {
         const res = await backendFetch(getBackendEndpoint('/api/state'), {
           method: 'GET',
           headers: buildAuthHeaders(),
@@ -1083,28 +1086,32 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             pulledOk = true;
           }
         }
-      } catch {
-        // Server unreachable
-      }
-      const nowStamp = new Date().toLocaleTimeString('vi-VN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-      if (pulledOk) {
-        setLastSyncedAt(`${nowStamp} ${formatIsoToVN(getTodayIsoDate())}`);
-        if (!silent) {
-          showToast('Đã tải dữ liệu mới nhất từ Server!', `Đồng bộ lúc ${nowStamp}`);
-        }
-      } else if (!silent) {
-        showToast(
-          'Không thể tải dữ liệu từ Server!',
-          'Vui lòng kiểm tra kết nối máy chủ, phiên đăng nhập hoặc URL API trong mục Cài đặt.',
-          'warning'
-        );
-      }
-      if (!silent) setIsSyncingBackend(false);
-      return pulledOk;
+          } catch {
+            // Server unreachable
+          }
+          const nowStamp = new Date().toLocaleTimeString('vi-VN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+          if (pulledOk) {
+            setLastSyncedAt(`${nowStamp} ${formatIsoToVN(getTodayIsoDate())}`);
+            if (!silent) {
+              showToast('Đã tải dữ liệu mới nhất từ Server!', `Đồng bộ lúc ${nowStamp}`);
+            }
+          } else if (!silent) {
+            showToast(
+              'Không thể tải dữ liệu từ Server!',
+              'Vui lòng kiểm tra kết nối máy chủ, phiên đăng nhập hoặc URL API trong mục Cài đặt.',
+              'warning'
+            );
+          }
+          if (!silent) setIsSyncingBackend(false);
+          return pulledOk;
+        },
+        { skipIfBusy: Boolean(options?.skipIfBusy) }
+      );
+      return Boolean(res);
     },
     [getBackendEndpoint, showToast]
   );
@@ -1118,7 +1125,7 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const timer = window.setInterval(() => {
       if (!isLoggedOut) {
         flushOfflineAttendanceQueue();
-        pullStateFromBackend(true);
+        pullStateFromBackend(true, { skipIfBusy: true });
       }
     }, 15000);
     const handleOnline = () => {
@@ -2139,9 +2146,9 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } else if (target.type === 'Ứng lương nhanh') {
         const advanceAmt = Math.max(0, target.advanceAmount || 3000000);
-        // Kỳ lương đã khoá thì không trừ được nữa: dời khoản ứng sang kỳ mở gần nhất
-        let targetPeriod = derivePeriodFromDate(target.startDate);
-        while (payrollPeriods.some((p) => p.period === targetPeriod && p.locked)) {
+        // Kỳ lương đã khoá thì không trừ được nữa: dời khoản ứng sang kỳ mở gần nhất (tối đa 24 tháng)
+        let targetPeriod = derivePeriodFromDate(target.startDate || getTodayIsoDate());
+        for (let hop = 0; hop < 24 && payrollPeriods.some((p) => p.period === targetPeriod && p.locked); hop++) {
           targetPeriod = addDaysToIsoDate(`${targetPeriod}-28`, 7).slice(0, 7);
         }
         advancePeriod = targetPeriod;
