@@ -166,7 +166,14 @@ export interface MonthlyTimesheetRow {
   lateCount: number;
   lateMinutes: number;
   otHours: number;
+  /** Số phút của từng lần đi muộn, theo thứ tự ngày. Kỳ cũ chỉ có tổng thì không có trường này. */
+  lateMinutesList?: number[];
+  weekendOtHours?: number;
   confirmed: boolean;
+  /** Có giá trị khi kỳ công đã chốt: cả dòng giữ nguyên. Mở khoá thì ghi null để đồng bộ được sang máy khác. */
+  lockedAt?: string | null;
+  /** Bảng lương lúc khoá sổ. Có giá trị thì không tính lại. */
+  payroll?: PayrollRow | null;
 }
 
 export interface BonusDeductionItem {
@@ -251,9 +258,9 @@ export interface SystemSettings {
   // Tính lương
   standardWorkDays: number;
   insuranceRateEmployee: number; // 10.5%
-  maxInsuranceSalary?: number; // Trần đóng BHXH (20 x lương cơ sở = 46,800,000)
-  personalTaxDeduction: number; // 11,000,000 hoặc 15,500,000
-  dependentTaxDeduction: number; // 4,400,000 hoặc 6,200,000
+  maxInsuranceSalary?: number; // Trần đóng BHXH (20 x lương cơ sở = 50,600,000 từ 07/2026)
+  personalTaxDeduction: number; // 15,500,000 từ kỳ tính thuế 2026
+  dependentTaxDeduction: number; // 6,200,000 từ kỳ tính thuế 2026
   autoSendPayslipEmail: boolean;
   // Máy chấm công
   biometricDeviceName?: string;

@@ -709,7 +709,7 @@ export const INITIAL_SETTINGS: SystemSettings = {
   otMultiplierWeekend: 2.0,
   standardWorkDays: 22,
   insuranceRateEmployee: 10.5,
-  maxInsuranceSalary: 46800000,
+  maxInsuranceSalary: 50600000,
   personalTaxDeduction: 15500000,
   dependentTaxDeduction: 6200000,
   autoSendPayslipEmail: true,

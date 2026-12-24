@@ -29,7 +29,9 @@ import {
   exportToExcel,
   formatVND,
   getPreviousMonthPeriod,
+  getTodayIsoDate,
 } from '../utils/helpers';
+import { payrollWarnings } from '../utils/payroll';
 
 function shiftPeriodMonth(period: string, delta: number): string {
   const [yStr, mStr] = period.split('-');
@@ -48,6 +50,8 @@ export const PayrollView: React.FC = () => {
   const {
     scopedEmployees,
     payrollPeriods,
+    timesheets,
+    attendanceRecords,
     currentAccount,
     computePayrollRows,
     declareBaseSalary,
@@ -118,6 +122,19 @@ export const PayrollView: React.FC = () => {
   const payrollRows = useMemo(
     () => computePayrollRows(period),
     [computePayrollRows, period]
+  );
+
+  const warnings = useMemo(
+    () =>
+      payrollWarnings({
+        rows: payrollRows,
+        timesheets,
+        employees: scopedEmployees,
+        attendanceRecords,
+        period,
+        todayIso: getTodayIsoDate(),
+      }),
+    [payrollRows, timesheets, scopedEmployees, attendanceRecords, period]
   );
 
   const missingSalaryEmps = useMemo(
@@ -300,7 +317,7 @@ export const PayrollView: React.FC = () => {
         </div>
         <h1 className="text-2xl font-bold text-slate-900 mt-0.5">Bảng lương</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Lương theo công, hoa hồng bán lẻ iPhone, bảo hiểm, thuế lũy tiến 7 bậc, tạm ứng EWA và phiếu lương.
+          Lương theo công, hoa hồng bán lẻ iPhone, bảo hiểm, thuế lũy tiến 5 bậc, tạm ứng EWA và phiếu lương.
         </p>
       </div>
 
@@ -446,6 +463,23 @@ export const PayrollView: React.FC = () => {
             </button>
           )}
         </div>
+
+        {canManage && !periodState.locked && warnings.length > 0 && (
+          <div
+            role="status"
+            className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900"
+          >
+            <div className="font-bold">Nên xem lại trước khi khoá bảng lương</div>
+            {warnings.map((w) => (
+              <details key={w.key} className="mt-1.5">
+                <summary className="cursor-pointer py-0.5">
+                  {w.label}: <strong>{w.names.length} người</strong>
+                </summary>
+                <p className="pl-4 pt-1 text-[11px] text-amber-800">{w.names.join(', ')}</p>
+              </details>
+            ))}
+          </div>
+        )}
 
         {/* 5 Steps List */}
         <div className="space-y-2.5">
@@ -1169,7 +1203,7 @@ export const PayrollView: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Thuế TNCN lũy tiến 7 bậc:</span>
+                  <span className="text-slate-500">Thuế TNCN lũy tiến 5 bậc:</span>
                   <span className="font-semibold text-rose-600">
                     -{formatVND(selectedPayslip.taxAmount)}
                   </span>
