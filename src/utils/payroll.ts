@@ -410,6 +410,15 @@ const calcDelta = (cur: number, prev: number, allowPct: boolean): PayrollDelta =
   return { diff, pct: Math.round((diff / Math.abs(prev)) * 1000) / 10 };
 };
 
+/** Dòng lương được coi là có phát sinh thực tế trong kỳ (tránh coi dòng chỉ có phụ cấp khi chưa đi làm là có dữ liệu kỳ trước). */
+export function hasPayrollActivity(row: PayrollRow): boolean {
+  return (
+    (row.actualDays || 0) + (row.paidLeaveDays || 0) > 0 ||
+    (row.otHours || 0) > 0 ||
+    (row.bonus || 0) > 0
+  );
+}
+
 /** So sánh quỹ lương kỳ này với kỳ trước và phát hiện biến động nhân sự bất thường. */
 export function comparePayrollPeriods(params: {
   currentRows: PayrollRow[];
@@ -423,7 +432,7 @@ export function comparePayrollPeriods(params: {
   const incomplete = isIncompletePayrollPeriod(period, todayIso);
   const current = summarizePayrollTotals(currentRows);
   const previous = summarizePayrollTotals(prevRows);
-  const hasPrevData = prevRows.length > 0 && (previous.netSalary > 0 || previous.grossIncome > 0);
+  const hasPrevData = prevRows.some(hasPayrollActivity);
   const allowPct = !incomplete && hasPrevData;
 
   const deltas = {
@@ -445,17 +454,19 @@ export function comparePayrollPeriods(params: {
       const c = curMap.get(id);
       const p = prevMap.get(id);
       const name = empMap.get(id)?.name || id;
+      const curActive = Boolean(c && hasPayrollActivity(c));
+      const prevActive = Boolean(p && hasPayrollActivity(p));
+      if (!curActive && !prevActive) continue;
+
       const curNet = c?.netSalary || 0;
       const prevNet = p?.netSalary || 0;
       const diff = curNet - prevNet;
 
-      if (c && !p) {
-        if (curNet > 0) {
-          anomalies.push({ employeeId: id, name, kind: 'added', currentNet: curNet, prevNet: 0, diff, pct: null });
-        }
-      } else if (!c && p) {
+      if (curActive && !prevActive) {
+        anomalies.push({ employeeId: id, name, kind: 'added', currentNet: curNet, prevNet: 0, diff: curNet, pct: null });
+      } else if (!curActive && prevActive) {
         if (prevNet > 0) {
-          anomalies.push({ employeeId: id, name, kind: 'removed', currentNet: 0, prevNet, diff, pct: -100 });
+          anomalies.push({ employeeId: id, name, kind: 'removed', currentNet: 0, prevNet, diff: -prevNet, pct: -100 });
         }
       } else if (prevNet > 0 && (Math.abs(diff) >= 3_000_000 || Math.abs(diff / prevNet) >= 0.15)) {
         anomalies.push({
@@ -466,6 +477,16 @@ export function comparePayrollPeriods(params: {
           prevNet,
           diff,
           pct: Math.round((diff / prevNet) * 1000) / 10,
+        });
+      } else if (prevNet === 0 && curNet >= 3_000_000) {
+        anomalies.push({
+          employeeId: id,
+          name,
+          kind: 'swing',
+          currentNet: curNet,
+          prevNet: 0,
+          diff: curNet,
+          pct: null,
         });
       }
     }

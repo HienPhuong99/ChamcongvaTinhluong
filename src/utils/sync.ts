@@ -48,3 +48,38 @@ export function takeServerChanges(
   }
   return changes;
 }
+
+export interface SerialRunOptions {
+  /** Nếu true (vd: timer tự động 15s) thì bỏ qua khi đang có lệnh khác chạy. */
+  skipIfBusy?: boolean;
+}
+
+/**
+ * Xếp hàng các lần tải state để không chồng chéo:
+ * - Lệnh timer (skipIfBusy: true) bỏ qua khi đang bận.
+ * - Lệnh sau POST và lệnh người dùng bấm sẽ đợi lệnh đang chạy xong rồi mới tải tiếp.
+ */
+export function createSerialRunner() {
+  let activeCount = 0;
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    isBusy: () => activeCount > 0,
+    run<T>(fn: () => Promise<T>, options?: SerialRunOptions): Promise<T | undefined> {
+      if (options?.skipIfBusy && activeCount > 0) {
+        return Promise.resolve(undefined);
+      }
+      activeCount += 1;
+      const next = tail.then(
+        () => fn(),
+        () => fn()
+      );
+      tail = next.then(
+        () => undefined,
+        () => undefined
+      );
+      return next.finally(() => {
+        activeCount -= 1;
+      });
+    },
+  };
+}

@@ -550,9 +550,12 @@ export const PayrollView: React.FC = () => {
                         ? `mới phát sinh ${formatVND(a.currentNet)}`
                         : a.kind === 'removed'
                         ? `không còn trong kỳ (trước ${formatVND(a.prevNet)})`
-                        : `${formatVND(a.prevNet)} → ${formatVND(a.currentNet)} (${a.diff > 0 ? '+' : ''}${a.pct}%)`}
+                        : `${formatVND(a.prevNet)} → ${formatVND(a.currentNet)}${a.pct != null ? ` (${a.diff > 0 ? '+' : ''}${a.pct}%)` : ''}`}
                     </li>
                   ))}
+                  {variance.anomalies.length > 10 && (
+                    <li className="italic text-slate-500">… và còn {variance.anomalies.length - 10} người khác</li>
+                  )}
                 </ul>
               </details>
             )}
