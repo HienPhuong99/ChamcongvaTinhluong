@@ -919,6 +919,7 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ]);
 
   const syncSeenRef = useRef<SyncSeen>(loadPersisted('syncSeen', {}));
+  const pullInFlightRef = useRef(false);
 
   // Pull state from backend REST API (/api/state) to synchronize across devices (Issues C1, C2, N1, N2)
   const pullStateFromBackend = useCallback(
@@ -927,6 +928,10 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (silent && !hasAuth) {
         return false;
       }
+      if (pullInFlightRef.current) {
+        return false;
+      }
+      pullInFlightRef.current = true;
       if (!silent) setIsSyncingBackend(true);
       let pulledOk = false;
       try {
@@ -1085,6 +1090,8 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } catch {
         // Server unreachable
+      } finally {
+        pullInFlightRef.current = false;
       }
       const nowStamp = new Date().toLocaleTimeString('vi-VN', {
         hour: '2-digit',
@@ -2139,9 +2146,9 @@ export const HRMProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } else if (target.type === 'Ứng lương nhanh') {
         const advanceAmt = Math.max(0, target.advanceAmount || 3000000);
-        // Kỳ lương đã khoá thì không trừ được nữa: dời khoản ứng sang kỳ mở gần nhất
-        let targetPeriod = derivePeriodFromDate(target.startDate);
-        while (payrollPeriods.some((p) => p.period === targetPeriod && p.locked)) {
+        // Kỳ lương đã khoá thì không trừ được nữa: dời khoản ứng sang kỳ mở gần nhất (tối đa 24 tháng)
+        let targetPeriod = derivePeriodFromDate(target.startDate || getTodayIsoDate());
+        for (let hop = 0; hop < 24 && payrollPeriods.some((p) => p.period === targetPeriod && p.locked); hop++) {
           targetPeriod = addDaysToIsoDate(`${targetPeriod}-28`, 7).slice(0, 7);
         }
         advancePeriod = targetPeriod;

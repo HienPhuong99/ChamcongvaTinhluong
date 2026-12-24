@@ -31,7 +31,7 @@ import {
   getPreviousMonthPeriod,
   getTodayIsoDate,
 } from '../utils/helpers';
-import { payrollWarnings } from '../utils/payroll';
+import { comparePayrollPeriods, payrollWarnings } from '../utils/payroll';
 
 function shiftPeriodMonth(period: string, delta: number): string {
   const [yStr, mStr] = period.split('-');
@@ -122,6 +122,24 @@ export const PayrollView: React.FC = () => {
   const payrollRows = useMemo(
     () => computePayrollRows(period),
     [computePayrollRows, period]
+  );
+
+  const prevPeriod = useMemo(() => shiftPeriodMonth(period, -1), [period]);
+  const prevPayrollRows = useMemo(
+    () => computePayrollRows(prevPeriod),
+    [computePayrollRows, prevPeriod]
+  );
+  const variance = useMemo(
+    () =>
+      comparePayrollPeriods({
+        currentRows: payrollRows,
+        prevRows: prevPayrollRows,
+        employees: scopedEmployees,
+        period,
+        prevPeriod,
+        todayIso: getTodayIsoDate(),
+      }),
+    [payrollRows, prevPayrollRows, scopedEmployees, period, prevPeriod]
   );
 
   const warnings = useMemo(
@@ -478,6 +496,66 @@ export const PayrollView: React.FC = () => {
                 <p className="pl-4 pt-1 text-[11px] text-amber-800">{w.names.join(', ')}</p>
               </details>
             ))}
+          </div>
+        )}
+
+        {canManage && (
+          <div className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200 text-xs text-slate-700 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900">
+                So sánh quỹ lương với kỳ trước ({formatPeriodLabel(prevPeriod)})
+              </div>
+              {variance.incomplete ? (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-semibold">
+                  Kỳ chưa kết thúc — tạm ẩn % biến động
+                </span>
+              ) : !variance.hasPrevData ? (
+                <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[11px] font-semibold">
+                  Chưa có dữ liệu kỳ trước ({prevPeriod})
+                </span>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {(
+                [
+                  ['Quỹ thực lĩnh', variance.current.netSalary, variance.deltas.netSalary],
+                  ['Tiền tăng ca (OT)', variance.current.otAmount, variance.deltas.otAmount],
+                  ['Thuế TNCN', variance.current.taxAmount, variance.deltas.taxAmount],
+                  ['BHXH nhân viên', variance.current.insuranceAmount, variance.deltas.insuranceAmount],
+                ] as const
+              ).map(([label, val, delta]) => (
+                <div key={label} className="bg-white rounded-lg border border-slate-200/80 p-2.5">
+                  <div className="text-[11px] text-slate-500">{label}</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{formatVND(val)}</div>
+                  {!variance.incomplete && variance.hasPrevData && (
+                    <div className={`text-[11px] font-semibold mt-0.5 ${delta.diff > 0 ? 'text-rose-600' : delta.diff < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>
+                      {delta.diff === 0
+                        ? 'Không đổi'
+                        : `${delta.diff > 0 ? '↑ +' : '↓ -'}${formatVND(Math.abs(delta.diff))}${delta.pct != null ? ` (${delta.pct > 0 ? '+' : ''}${delta.pct}%)` : ''}`}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            {!variance.incomplete && variance.hasPrevData && variance.anomalies.length > 0 && (
+              <details>
+                <summary className="cursor-pointer py-0.5 text-slate-800">
+                  Biến động nhân sự đáng chú ý: <strong>{variance.anomalies.length} người</strong> (mới / rời đi / lệch ≥15% hoặc ≥3tr)
+                </summary>
+                <ul className="mt-1.5 pl-4 space-y-1 text-[11px] text-slate-600">
+                  {variance.anomalies.slice(0, 10).map((a) => (
+                    <li key={a.employeeId}>
+                      <strong>{a.name}</strong>:{' '}
+                      {a.kind === 'added'
+                        ? `mới phát sinh ${formatVND(a.currentNet)}`
+                        : a.kind === 'removed'
+                        ? `không còn trong kỳ (trước ${formatVND(a.prevNet)})`
+                        : `${formatVND(a.prevNet)} → ${formatVND(a.currentNet)} (${a.diff > 0 ? '+' : ''}${a.pct}%)`}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
           </div>
         )}
 
